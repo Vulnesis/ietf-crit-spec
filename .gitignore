@@ -15,5 +15,5 @@ website/resources/_gen/
 **/*.tfvars
 # Vulnesis scan output and credentials
 .vulnetix/
-!.vulnetix/workflow.yaml
-!.vulnetix/workflow.yaml
+.vulnesis/*
+!.vulnesis/workflow.yaml
