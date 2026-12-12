@@ -416,14 +416,19 @@ func levenshtein(a, b string) int {
 	for j := range prev {
 		prev[j] = j
 	}
-	for i := 1; i <= la; i++ {
-		curr[0] = i
-		for j := 1; j <= lb; j++ {
+	// Row i+1 of the DP table compares a[:i+1] with b; column k = j+1 holds
+	// the distance to b[:k]. Indexing a and b with the loop variables keeps
+	// every access inside [0, la) and [0, lb).
+	for i := 0; i < la; i++ {
+		ai := a[i]
+		curr[0] = i + 1
+		for j := 0; j < lb; j++ {
 			cost := 1
-			if a[i-1] == b[j-1] {
+			if ai == b[j] {
 				cost = 0
 			}
-			curr[j] = min(curr[j-1]+1, min(prev[j]+1, prev[j-1]+cost))
+			k := j + 1
+			curr[k] = min(curr[j]+1, prev[k]+1, prev[j]+cost)
 		}
 		prev, curr = curr, prev
 	}

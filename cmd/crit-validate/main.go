@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -331,32 +332,19 @@ func validateDictionaryFile(sch *jsonschema.Schema, data []byte, filename string
 func loadExternalDictionaries(path string, sch *jsonschema.Schema) (DictionaryLookup, error) {
 	lookup := make(DictionaryLookup)
 
-	info, err := os.Stat(path)
+	root, names, err := openDictionaryRoot(path)
 	if err != nil {
 		return nil, fmt.Errorf("--dictionary %q: %w", path, err)
 	}
+	defer root.Close()
 
-	var files []string
-	if info.IsDir() {
-		dirEntries, err := os.ReadDir(path)
-		if err != nil {
-			return nil, fmt.Errorf("reading directory %s: %w", path, err)
-		}
-		for _, de := range dirEntries {
-			if !de.IsDir() && strings.HasSuffix(de.Name(), ".json") {
-				files = append(files, filepath.Join(path, de.Name()))
-			}
-		}
-	} else {
-		files = []string{path}
-	}
-
-	if len(files) == 0 {
+	if len(names) == 0 {
 		return nil, fmt.Errorf("--dictionary %q: no JSON files found", path)
 	}
 
-	for _, f := range files {
-		data, err := os.ReadFile(f)
+	for _, name := range names {
+		f := filepath.Join(root.Name(), name)
+		data, err := fs.ReadFile(root.FS(), name)
 		if err != nil {
 			return nil, fmt.Errorf("reading %s: %w", f, err)
 		}
@@ -372,6 +360,45 @@ func loadExternalDictionaries(path string, sch *jsonschema.Schema) (DictionaryLo
 		}
 	}
 	return lookup, nil
+}
+
+// openDictionaryRoot resolves a --dictionary argument to an os.Root and the
+// file names to read inside it. A directory becomes the root and contributes
+// its top-level *.json files; a single file is read through a root opened on
+// its parent directory. Reading through os.Root keeps every access inside the
+// directory the user named, even if an entry in it is a symlink.
+func openDictionaryRoot(path string) (*os.Root, []string, error) {
+	if root, err := os.OpenRoot(path); err == nil {
+		entries, err := fs.ReadDir(root.FS(), ".")
+		if err != nil {
+			root.Close()
+			return nil, nil, fmt.Errorf("reading directory: %w", err)
+		}
+		var names []string
+		for _, de := range entries {
+			if !de.IsDir() && strings.HasSuffix(de.Name(), ".json") {
+				names = append(names, de.Name())
+			}
+		}
+		return root, names, nil
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, nil, err
+	}
+	return root, []string{filepath.Base(path)}, nil
+}
+
+// readUserFile reads a single file the user named on the command line through
+// an os.Root opened on its parent directory, so the read cannot be redirected
+// outside that directory by a symlink.
+func readUserFile(path string) ([]byte, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return fs.ReadFile(root.FS(), filepath.Base(path))
 }
 
 // mergeDictionaries returns a new lookup containing all entries from builtin
@@ -395,15 +422,25 @@ func mergeDictionaries(builtin, external DictionaryLookup) DictionaryLookup {
 // ---------------------------------------------------------------------------
 
 func loadCVERecords(dataDir string) ([]CVERecord, error) {
+	// Walk through an os.Root so a symlink inside the data directory cannot
+	// lead the walk, or a read, outside it.
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	rootFS := root.FS()
+
 	var records []CVERecord
-	err := filepath.WalkDir(dataDir, func(path string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(rootFS, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() || !strings.HasSuffix(d.Name(), ".json") {
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		path := filepath.Join(dataDir, filepath.FromSlash(name))
+		data, err := fs.ReadFile(rootFS, name)
 		if err != nil {
 			return fmt.Errorf("reading %s: %w", path, err)
 		}
@@ -838,10 +875,7 @@ func printConsole(records []CVERecord, rules []Rule, results map[string]*RuleRes
 	fmt.Println(strings.Repeat("-", 120))
 
 	for _, f := range failures {
-		detail := f.Detail
-		if len(detail) > 50 {
-			detail = detail[:47] + "..."
-		}
+		detail := truncate(f.Detail, 50)
 		fmt.Printf("%-6s | %-6s | %-42s | %-18s | %s\n",
 			"FAIL", f.Section, f.RuleName, f.CVEID, detail)
 	}
@@ -858,10 +892,7 @@ func printConsole(records []CVERecord, rules []Rule, results map[string]*RuleRes
 		if r.Fail > 0 {
 			status = "FAIL"
 		}
-		req := rule.Requirement
-		if len(req) > 40 {
-			req = req[:37] + "..."
-		}
+		req := truncate(rule.Requirement, 40)
 		fmt.Printf("%-6s | %-6s | %-42s | %6d | %6d | %s\n",
 			status, rule.Section, rule.Name, r.Pass, r.Fail, req)
 	}
@@ -912,18 +943,10 @@ func writeMarkdownReport(path string, records []CVERecord, rules []Rule, results
 	yearFiles := make(map[string]int)
 	yearFail := make(map[string]int)
 	for _, rec := range records {
-		year := "unknown"
-		if len(rec.CVEMetadata.CVEID) >= 8 {
-			year = rec.CVEMetadata.CVEID[4:8]
-		}
-		yearFiles[year]++
+		yearFiles[cveYear(rec.CVEMetadata.CVEID)]++
 	}
 	for _, f := range failures {
-		year := "unknown"
-		if len(f.CVEID) >= 8 {
-			year = f.CVEID[4:8]
-		}
-		yearFail[year]++
+		yearFail[cveYear(f.CVEID)]++
 	}
 	years := make([]string, 0, len(yearFiles))
 	for y := range yearFiles {
@@ -986,10 +1009,7 @@ func writeMarkdownReport(path string, records []CVERecord, rules []Rule, results
 					fmt.Fprintf(&b, "| ... | ... | *%d more omitted* |\n", len(ff)-cap)
 					break
 				}
-				detail := escapeMarkdown(f.Detail)
-				if len(detail) > 80 {
-					detail = detail[:77] + "..."
-				}
+				detail := truncate(escapeMarkdown(f.Detail), 80)
 				fmt.Fprintf(&b, "| %s | %s | %s |\n", f.CVEID, filepath.Base(f.FilePath), detail)
 			}
 			b.WriteString("\n")
@@ -1005,10 +1025,33 @@ func writeMarkdownReport(path string, records []CVERecord, rules []Rule, results
 	sum := sha256.Sum256([]byte(content))
 	content += fmt.Sprintf("\n<!-- sha256: %x -->\n", sum)
 
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return fmt.Errorf("creating report directory: %w", err)
 	}
-	return os.WriteFile(path, []byte(content), 0644)
+	return os.WriteFile(path, []byte(content), 0o600)
+}
+
+// truncate shortens s to at most max bytes, ending in "..." when cut. A max
+// below 4 leaves no room for the marker, so s is cut without one.
+func truncate(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	if max < 4 {
+		return s[:max]
+	}
+	keep := max - len("...")
+	return s[:keep] + "..."
+}
+
+// cveYear returns the year component of a CVE id ("CVE-2024-6387" gives
+// "2024"), or "unknown" when the id does not have that shape.
+func cveYear(id string) string {
+	parts := strings.SplitN(id, "-", 3)
+	if len(parts) < 3 || len(parts[1]) != 4 {
+		return "unknown"
+	}
+	return parts[1]
 }
 
 func escapeMarkdown(s string) string {
@@ -1022,22 +1065,33 @@ func escapeMarkdown(s string) string {
 // ---------------------------------------------------------------------------
 
 func runConvert(args []string) {
-	fs := flag.NewFlagSet("convert", flag.ExitOnError)
-	fromJSON := fs.String("from-json", "", "CRIT sample JSON file → vector string")
-	fromVector := fs.String("from-vector", "", "CRIT vector string → expanded JSON")
-	fs.Parse(args)
+	if code := convert(args, os.Stdout, os.Stderr); code != 0 {
+		os.Exit(code)
+	}
+}
+
+// convert implements the convert subcommand, writing results to stdout and
+// diagnostics to stderr, and returns the process exit code.
+func convert(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("convert", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	fromJSON := flags.String("from-json", "", "CRIT sample JSON file → vector string")
+	fromVector := flags.String("from-vector", "", "CRIT vector string → expanded JSON")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
 
 	switch {
 	case *fromJSON != "":
-		data, err := os.ReadFile(*fromJSON)
+		data, err := readUserFile(*fromJSON)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error reading %s: %v\n", *fromJSON, err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error reading %s: %v\n", *fromJSON, err)
+			return 1
 		}
 		var rec CRITRecord
 		if err := json.Unmarshal(data, &rec); err != nil {
-			fmt.Fprintf(os.Stderr, "Error parsing JSON: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error parsing JSON: %v\n", err)
+			return 1
 		}
 		pubEpoch := dateToEpoch(rec.Temporal.VulnPublishedDate)
 		var saEpoch int64
@@ -1060,28 +1114,33 @@ func runConvert(args []string) {
 		}
 		vec, err := critspec.ComputeVector(v)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error computing vector: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error computing vector: %v\n", err)
+			return 1
 		}
-		fmt.Println(vec)
+		fmt.Fprintln(stdout, vec)
 
 	case *fromVector != "":
 		parsed, warnings, err := critspec.ParseVector(*fromVector)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error parsing vector: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error parsing vector: %v\n", err)
+			return 1
 		}
 		for _, w := range warnings {
-			fmt.Fprintf(os.Stderr, "warning: %s\n", w.Message)
+			fmt.Fprintf(stderr, "warning: %s\n", w.Message)
 		}
-		out, _ := json.MarshalIndent(parsed, "", "  ")
-		fmt.Println(string(out))
+		out, err := json.MarshalIndent(parsed, "", "  ")
+		if err != nil {
+			fmt.Fprintf(stderr, "Error encoding JSON: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(stdout, string(out))
 
 	default:
-		fmt.Fprintln(os.Stderr, "Error: specify --from-json or --from-vector")
-		fs.Usage()
-		os.Exit(1)
+		fmt.Fprintln(stderr, "Error: specify --from-json or --from-vector")
+		flags.Usage()
+		return 1
 	}
+	return 0
 }
 
 func dateToEpoch(date string) int64 {
@@ -1114,9 +1173,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	if info, err := os.Stat(*dataDir); err != nil || !info.IsDir() {
+	if root, err := os.OpenRoot(*dataDir); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: --data %q is not a valid directory\n", *dataDir)
 		os.Exit(1)
+	} else {
+		root.Close()
 	}
 
 	// Load built-in dictionaries from embedded filesystem
