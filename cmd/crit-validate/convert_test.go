@@ -1,9 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,16 +11,12 @@ import (
 	critspec "github.com/Vulnetix/ietf-crit-spec"
 )
 
-// binaryPath builds crit-validate and returns the path to the binary.
-func binaryPath(t *testing.T) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "crit-validate")
-	cmd := exec.Command("go", "build", "-o", bin, ".")
-	cmd.Dir = filepath.Join(rootDir(t), "cmd", "crit-validate")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build failed: %v\n%s", err, out)
-	}
-	return bin
+// runConvertCmd runs the convert subcommand in-process and returns its stdout,
+// stderr and exit code.
+func runConvertCmd(args ...string) (stdout, stderr []byte, code int) {
+	var out, errOut bytes.Buffer
+	code = convert(args, &out, &errOut)
+	return out.Bytes(), errOut.Bytes(), code
 }
 
 // rootDir returns the repository root (two levels up from cmd/crit-validate).
@@ -54,15 +50,13 @@ func allSampleFiles(t *testing.T) []string {
 // TestConvertFromJSON_AllSamples runs --from-json on every sample and verifies
 // the output is a parseable CRIT vector whose fields match the source JSON.
 func TestConvertFromJSON_AllSamples(t *testing.T) {
-	bin := binaryPath(t)
-
 	for _, samplePath := range allSampleFiles(t) {
 		name := filepath.Base(samplePath)
 		t.Run(name, func(t *testing.T) {
 			// Run convert --from-json
-			out, err := exec.Command(bin, "convert", "--from-json", samplePath).CombinedOutput()
-			if err != nil {
-				t.Fatalf("convert --from-json failed: %v\n%s", err, out)
+			out, stderr, code := runConvertCmd("--from-json", samplePath)
+			if code != 0 {
+				t.Fatalf("convert --from-json failed: exit %d\n%s", code, stderr)
 			}
 			vector := strings.TrimSpace(string(out))
 
@@ -76,7 +70,7 @@ func TestConvertFromJSON_AllSamples(t *testing.T) {
 			}
 
 			// Load the source JSON and compare fields
-			data, err := os.ReadFile(samplePath)
+			data, err := readUserFile(samplePath)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,22 +110,20 @@ func TestConvertFromJSON_AllSamples(t *testing.T) {
 // TestConvertRoundTrip_AllSamples verifies that for every sample:
 // JSON → vector → parsed JSON → recomputed vector produces the same vector.
 func TestConvertRoundTrip_AllSamples(t *testing.T) {
-	bin := binaryPath(t)
-
 	for _, samplePath := range allSampleFiles(t) {
 		name := filepath.Base(samplePath)
 		t.Run(name, func(t *testing.T) {
 			// Step 1: JSON → vector
-			out1, err := exec.Command(bin, "convert", "--from-json", samplePath).CombinedOutput()
-			if err != nil {
-				t.Fatalf("from-json failed: %v\n%s", err, out1)
+			out1, stderr, code := runConvertCmd("--from-json", samplePath)
+			if code != 0 {
+				t.Fatalf("from-json failed: exit %d\n%s", code, stderr)
 			}
 			vector := strings.TrimSpace(string(out1))
 
 			// Step 2: vector → JSON
-			out2, err := exec.Command(bin, "convert", "--from-vector", vector).CombinedOutput()
-			if err != nil {
-				t.Fatalf("from-vector failed: %v\n%s", err, out2)
+			out2, stderr, code := runConvertCmd("--from-vector", vector)
+			if code != 0 {
+				t.Fatalf("from-vector failed: exit %d\n%s", code, stderr)
 			}
 
 			// Step 3: Parse the expanded JSON and recompute
@@ -155,8 +147,6 @@ func TestConvertRoundTrip_AllSamples(t *testing.T) {
 // TestConvertFromVector_ValidatesOutput verifies that --from-vector output
 // contains all required fields with correct types.
 func TestConvertFromVector_ValidatesOutput(t *testing.T) {
-	bin := binaryPath(t)
-
 	vectors := []string{
 		"CRITv0.3.0/CP:AW/VS:FX/FP:RR/SR:CA/RL:SC/EV:T/PP:1719792000/SA:1187740800#CVE-2024-6387:ec2:instance",
 		"CRITv0.3.0/CP:MA/VS:AF/FP:CC/SR:SH/RL:CF/EV:T/PP:1719237600/SA:1596240000#CVE-2024-37085:azure_vmware_solution:privateClouds",
@@ -172,9 +162,9 @@ func TestConvertFromVector_ValidatesOutput(t *testing.T) {
 
 	for _, v := range vectors {
 		t.Run(v[0:40], func(t *testing.T) {
-			out, err := exec.Command(bin, "convert", "--from-vector", v).CombinedOutput()
-			if err != nil {
-				t.Fatalf("from-vector failed: %v\n%s", err, out)
+			out, stderr, code := runConvertCmd("--from-vector", v)
+			if code != 0 {
+				t.Fatalf("from-vector failed: exit %d\n%s", code, stderr)
 			}
 
 			var result map[string]interface{}
@@ -216,13 +206,11 @@ func TestConvertFromVector_ValidatesOutput(t *testing.T) {
 // TestConvertFromJSON_VectorMatchesEmbedded verifies that the vector computed
 // by convert --from-json matches the vectorString already in the sample file.
 func TestConvertFromJSON_VectorMatchesEmbedded(t *testing.T) {
-	bin := binaryPath(t)
-
 	for _, samplePath := range allSampleFiles(t) {
 		name := filepath.Base(samplePath)
 		t.Run(name, func(t *testing.T) {
 			// Read the embedded vectorString
-			data, err := os.ReadFile(samplePath)
+			data, err := readUserFile(samplePath)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -237,9 +225,9 @@ func TestConvertFromJSON_VectorMatchesEmbedded(t *testing.T) {
 			}
 
 			// Compute via convert
-			out, err := exec.Command(bin, "convert", "--from-json", samplePath).CombinedOutput()
-			if err != nil {
-				t.Fatalf("convert failed: %v\n%s", err, out)
+			out, stderr, code := runConvertCmd("--from-json", samplePath)
+			if code != 0 {
+				t.Fatalf("convert failed: exit %d\n%s", code, stderr)
 			}
 			computed := strings.TrimSpace(string(out))
 
@@ -253,16 +241,13 @@ func TestConvertFromJSON_VectorMatchesEmbedded(t *testing.T) {
 // TestConvertFromVector_UnknownMetrics verifies that unknown metrics produce
 // warnings on stderr but valid JSON on stdout.
 func TestConvertFromVector_UnknownMetrics(t *testing.T) {
-	bin := binaryPath(t)
-
 	// Valid vector with an extra unknown metric "XX:foo" appended
 	v := "CRITv0.3.0/CP:AW/VS:FX/FP:AU/SR:PO/RL:EP/EV:F/PP:1000000000/SA:900000000/XX:foo#CVE-2024-0001:svc:rt"
 
-	cmd := exec.Command(bin, "convert", "--from-vector", v)
-	// Use Output() to capture only stdout (warnings go to stderr)
-	stdout, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("should not error on unknown metrics: %v", err)
+	// Warnings go to stderr; stdout must hold only the JSON.
+	stdout, stderr, code := runConvertCmd("--from-vector", v)
+	if code != 0 {
+		t.Fatalf("should not error on unknown metrics: exit %d\n%s", code, stderr)
 	}
 
 	// Verify the output JSON still has correct known fields
@@ -281,8 +266,6 @@ func TestConvertFromVector_UnknownMetrics(t *testing.T) {
 // TestConvertFromVector_InvalidVector verifies that invalid vectors produce
 // non-zero exit codes.
 func TestConvertFromVector_InvalidVector(t *testing.T) {
-	bin := binaryPath(t)
-
 	invalid := []struct {
 		name   string
 		vector string
@@ -295,8 +278,7 @@ func TestConvertFromVector_InvalidVector(t *testing.T) {
 
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command(bin, "convert", "--from-vector", tc.vector)
-			if err := cmd.Run(); err == nil {
+			if _, _, code := runConvertCmd("--from-vector", tc.vector); code == 0 {
 				t.Error("expected non-zero exit for invalid vector")
 			}
 		})

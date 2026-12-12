@@ -39,7 +39,10 @@ func TestRecordSchemaIdentifiers(t *testing.T) {
 		return m
 	}
 	validate := func(m map[string]any) error {
-		b, _ := json.Marshal(m)
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
 		inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(b))
 		if err != nil {
 			t.Fatal(err)

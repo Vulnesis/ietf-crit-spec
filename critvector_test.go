@@ -219,7 +219,10 @@ func TestValidateVector(t *testing.T) {
 		VulnPublished: 1719792000, ServiceAvail: 1514764800,
 		VulnID: "CVE-2024-6387", Service: "ec2", ResourceType: "instance",
 	}
-	canonical, _ := ComputeVector(v)
+	canonical, err := ComputeVector(v)
+	if err != nil {
+		t.Fatalf("ComputeVector: %v", err)
+	}
 
 	if err := ValidateVector(canonical, v); err != nil {
 		t.Errorf("ValidateVector with correct vector: %v", err)
