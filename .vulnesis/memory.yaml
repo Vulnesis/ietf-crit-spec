@@ -1,0 +1,34 @@
+version: "1"
+suppressions:
+    - uuid: 7abcec7a-f961-4304-bca8-a501fdd76af8
+      rule_id: LICENSE:copyleft-in-production:github-actions:vulnesis/cli/sca/pip@v0.2.5
+      category: license
+      type: risk_accepted
+      reason: Vulnesis/cli is our own AGPL CLI, run as a CI action against this repo; it is not linked into or distributed with the CRIT spec, schemas or Go module
+      created_at: 1797129569
+      is_active: true
+      origin: cli
+    - uuid: d5b48718-0ff4-4111-b3b6-55ac192154f8
+      rule_id: LICENSE:unknown-license:npm:stylelint@
+      category: license
+      type: risk_accepted
+      reason: stylelint is MIT (npm registry license field); installed ad hoc by the Stylelint CI job, not a dependency of this repo
+      created_at: 1797129569
+      is_active: true
+      origin: cli
+    - uuid: 0d0b12a5-7d58-47d7-91e6-9304f7518f2c
+      rule_id: LICENSE:unknown-license:npm:stylelint-sarif-formatter@
+      category: license
+      type: risk_accepted
+      reason: stylelint-sarif-formatter is MIT (npm registry license field); installed ad hoc by the Stylelint CI job, not a dependency of this repo
+      created_at: 1797129570
+      is_active: true
+      origin: cli
+    - uuid: 04d78189-da9c-4af1-82c9-9c8ec643342d
+      rule_id: LICENSE:unknown-license:pypi:crit.vulnes.is@
+      category: license
+      type: false_positive
+      reason: website/static/CNAME is the GitHub Pages hostname file, not a Python requirements file; there is no package to license
+      created_at: 1797129570
+      is_active: true
+      origin: cli
