@@ -371,7 +371,7 @@ func openDictionaryRoot(path string) (*os.Root, []string, error) {
 	if root, err := os.OpenRoot(path); err == nil {
 		entries, err := fs.ReadDir(root.FS(), ".")
 		if err != nil {
-			root.Close()
+			_ = root.Close() // already returning the read error
 			return nil, nil, fmt.Errorf("reading directory: %w", err)
 		}
 		var names []string
@@ -1177,7 +1177,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error: --data %q is not a valid directory\n", *dataDir)
 		os.Exit(1)
 	} else {
-		root.Close()
+		_ = root.Close() // only probing that the directory opens
 	}
 
 	// Load built-in dictionaries from embedded filesystem
