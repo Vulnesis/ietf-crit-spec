@@ -14,7 +14,6 @@ website/resources/_gen/
 **/terraform.tfstate.backup
 **/*.tfvars
 # Vulnesis scan output and credentials
-.vulnetix/
 .vulnesis/*
 !.vulnesis/workflow.yaml
 !.vulnesis/memory.yaml
