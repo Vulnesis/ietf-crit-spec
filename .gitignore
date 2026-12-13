@@ -17,3 +17,4 @@ website/resources/_gen/
 .vulnetix/
 .vulnesis/*
 !.vulnesis/workflow.yaml
+!.vulnesis/memory.yaml
