@@ -1,6 +1,6 @@
 baseURL = "https://crit.vulnes.is/"
 [languages.en]
-  languageName = "English"
+  label = "English"
   weight = 1
   locale = "en-GB"
 
